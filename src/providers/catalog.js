@@ -19,7 +19,7 @@
  * header the credential travels in, so a probe presents it the way the relay
  * will. Everything else about serving is the server's.
  *
- * 39 providers.
+ * 40 providers.
  */
 
 export const PROVIDERS = [
@@ -735,6 +735,23 @@ export const PROVIDERS = [
     "name": "Raycast",
     "flow": "paste",
     "oauth": {}
+  },
+  {
+    "id": "sable",
+    "name": "Sable",
+    "flow": "apikey",
+    "apiKey": {
+      "host": "sableapi.com",
+      "verifyUrl": "https://sableapi.com/v1/account",
+      "keyUrl": "https://sableapi.com/account/keys"
+    },
+    "transport": {
+      "auth": {
+        "combined": true,
+        "header": "Authorization",
+        "scheme": "bearer"
+      }
+    }
   },
   {
     "id": "surplus",

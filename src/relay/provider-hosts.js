@@ -6,7 +6,7 @@
  * dependency: nothing outside this repo can widen the set of hosts a node will
  * dial. Local endpoints are filtered out at generation time.
  *
- * 270 hosts.
+ * 271 hosts.
  */
 
 export const PROVIDER_HOSTS = new Set([
@@ -253,6 +253,7 @@ export const PROVIDER_HOSTS = new Set([
   "router.bynara.id",
   "router.huggingface.co",
   "router.requesty.ai",
+  "sableapi.com",
   "server.codeium.com",
   "server.self-serve.windsurf.com",
   "serving.app.predibase.com",
