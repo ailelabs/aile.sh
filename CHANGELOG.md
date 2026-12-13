@@ -10,6 +10,27 @@ a patch bump fixes something.
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-13
+
+### Fixed
+
+- `aile start` no longer gives up and exits permanently on a transient HTML
+  error page (such as a Cloudflare `502`/`503`/`52x`, HAProxy `503` during a
+  deploy, or a `403`/`429` edge challenge) during reconnect. Only `3xx`
+  redirects and `2xx` HTML responses are treated as an access proxy, and once a
+  node has already connected in a run, mid-run redirects or captive portals
+  keep retrying quietly until they clear.
+
+### Added
+
+- `aile connect sable` links a Sable API key (from sableapi.com/account/keys)
+  and adds `sableapi.com` to the node egress allowlist.
+
+### Changed
+
+- Updated the GigaChat relay host allowlist entry from
+  `gigachat.devices.sberbank.ru` to `api.giga.chat`.
+
 ## [1.6.1] - 2026-11-12
 
 ### Added
