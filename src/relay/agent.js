@@ -291,18 +291,34 @@ export class RelayAgent {
     // sign-in page into the log, once per reconnect — which is how the same class
     // of bug read as "undefined" in `aile login`. A portal cannot be satisfied by a
     // node, so say what it is and how an operator gets through it.
+    //
+    // ONLY 3xx REDIRECTS AND 2xx HTML COUNT AS A PORTAL. Matches api/client.js's
+    // contract: a 502/503/520–530 HTML error page from Cloudflare or HAProxy during
+    // a blip or deploy is a transient upstream failure, never an access proxy —
+    // classifying every HTML body as `blocked` made a single 502 during reconnect
+    // permanently kill a running node. Likewise a 403/429 HTML page (Cloudflare
+    // challenge, WAF block, rate limit) is never a relay credential refusal and
+    // must neither dump HTML into the log nor trigger node-identity rotation.
     const ctype = (res.headers.get("content-type") || "").toLowerCase();
     const body = (await res.text().catch(() => "")).trim();
     const isRedirect = res.status >= 300 && res.status < 400;
     const isHtml = ctype.includes("html") || /^<(!doctype|html)/i.test(body);
-    if (isRedirect || isHtml) {
+    if (isRedirect || (isHtml && res.status >= 200 && res.status < 300)) {
       const where = isRedirect ? hostOf(res.headers.get("location")) : null;
+      const detail = where ? `redirect to ${where}` : `HTTP ${res.status}`;
       return (
-        `an access proxy answered instead of the relay${where ? ` (redirect to ${where})` : ""} — ` +
+        `an access proxy answered instead of the relay (${detail}) — ` +
         `this node cannot sign in to it. Ask whoever runs ${base} to allow the /agent ` +
         `endpoint, or set CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET if you hold a ` +
         `service token for it.`
       );
+    }
+
+    if (isHtml) {
+      const mitigated = (res.headers.get("cf-mitigated") || "").trim().toLowerCase();
+      return mitigated === "challenge"
+        ? `server returned ${res.status} (edge challenge)`
+        : `server returned ${res.status} (HTML error page)`;
     }
 
     const snippet = body.slice(0, 200);

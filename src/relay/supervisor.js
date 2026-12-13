@@ -394,18 +394,23 @@ async function connectOnce(config) {
     noteConnected(nodeId, log);
   } catch (err) {
     state.lastError = err.message;
-    // A refusal is loud every time; a failed dial — the server not there, or
-    // not yet back — goes through the quiet reporting above. A bare
-    // "websocket error" is all a failed upgrade says when the server could not
-    // be asked why, i.e. it was not there, so it is named as unreachable.
-    if (err.blocked || err.rejected) log.error(`connect failed: ${err.message}`);
+    // NOTHING REACHED THE SERVER. On initial start (never connected in this run),
+    // an access proxy or sign-in portal in front of the relay is fatal: neither
+    // retrying nor re-registering can get past it. Once a node HAS already
+    // connected, however, we know this serverUrl is a live relay without Access —
+    // a later 302 or 200 HTML is a transient captive portal, ISP outage page, or
+    // brief edge misconfiguration, so keep retrying quietly until it clears.
+    const fatalBlocked = Boolean(err.blocked && !state.everConnected);
+
+    // A refusal (or initial access-proxy block) is loud every time; a failed dial
+    // — the server not there, not yet back, or a mid-run gateway blip — goes
+    // through the quiet reporting above. A bare "websocket error" is all a failed
+    // upgrade says when the server could not be asked why, i.e. it was not there,
+    // so it is named as unreachable.
+    if (fatalBlocked || err.rejected) log.error(`connect failed: ${err.message}`);
     else noteFailure(err, config, log);
 
-    // NOTHING REACHED THE SERVER. An access proxy, a captive portal, a corporate
-    // gateway — the relay never saw the request, so it has no opinion to change and
-    // no repair applies: re-registering goes through the same closed door. Stop,
-    // rather than reprinting this paragraph every few seconds until someone notices.
-    if (err.blocked) {
+    if (fatalBlocked) {
       state.fatal = err.message;
       log.error(`giving up — nothing this node does can get past that.`);
       return;

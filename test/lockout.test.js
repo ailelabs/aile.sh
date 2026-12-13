@@ -167,6 +167,64 @@ describe("a refused connection reports what the server said", () => {
 
       expect(err.blocked).toBe(true);
       expect(err.rejected).toBe(false);
+      expect(err.message).toContain("HTTP 200");
+    });
+  });
+
+  describe("transient HTML error pages are NOT misclassified as an access proxy", () => {
+    const agentFor = () => new RelayAgent({
+      serverUrl: server.url, renterToken: "t", nodeId: getNodeId(),
+      log: { info() {}, warn() {}, error() {}, debug() {} },
+    });
+
+    it.each([502, 503, 522])("treats an HTML %d error page as retryable without echoing HTML", async (status) => {
+      const PAGE = `<!DOCTYPE html><html><head><title>${status} Error</title></head><body>SECRETMARKER</body></html>`;
+      server.refuse(status, PAGE, { "content-type": "text/html; charset=utf-8" });
+      const agent = agentFor();
+      const err = await agent.connect(CAPS).catch((e) => e);
+      agent.stop("test");
+      server.accept();
+
+      expect(err).toBeInstanceOf(RelayConnectError);
+      expect(err.blocked).toBe(false);
+      expect(err.rejected).toBe(false);
+      expect(err.message).toContain(String(status));
+      expect(err.message).not.toContain("an access proxy answered");
+      expect(err.message).not.toContain("SECRETMARKER");
+      expect(err.message).not.toContain("<!DOCTYPE");
+    });
+
+    it("treats a Cloudflare 403 HTML edge challenge as retryable, not a refusal or access proxy", async () => {
+      const CHALLENGE = "<!DOCTYPE html><html><head><title>Just a moment...</title></head><body>SECRETMARKER</body></html>";
+      server.refuse(403, CHALLENGE, { "content-type": "text/html", "cf-mitigated": "challenge" });
+      const agent = agentFor();
+      const err = await agent.connect(CAPS).catch((e) => e);
+      agent.stop("test");
+      server.accept();
+
+      expect(err).toBeInstanceOf(RelayConnectError);
+      expect(err.blocked).toBe(false);
+      expect(err.rejected).toBe(false);
+      expect(err.message).toContain("403");
+      expect(err.message).toContain("edge challenge");
+      expect(err.message).not.toContain("SECRETMARKER");
+    });
+
+    it.each([403, 429])("treats an HTML %d page as retryable and never echoes HTML or untrusted headers", async (status) => {
+      const PAGE = "<!DOCTYPE html><html><body>SECRETMARKER</body></html>";
+      server.refuse(status, PAGE, { "content-type": "text/html", "cf-mitigated": "INJECTED_GARBAGE" });
+      const agent = agentFor();
+      const err = await agent.connect(CAPS).catch((e) => e);
+      agent.stop("test");
+      server.accept();
+
+      expect(err).toBeInstanceOf(RelayConnectError);
+      expect(err.blocked).toBe(false);
+      expect(err.rejected).toBe(false);
+      expect(err.message).toContain(String(status));
+      expect(err.message).not.toContain("an access proxy answered");
+      expect(err.message).not.toContain("SECRETMARKER");
+      expect(err.message).not.toContain("INJECTED_GARBAGE");
     });
   });
 
@@ -237,6 +295,91 @@ describe("the supervisor recovers from a machine the server will not accept", ()
 
     stopRelayAgent("test");
     server.accept();
+  }, 40000);
+
+  it("stops on initial start when an access proxy answers before the node has ever connected", async () => {
+    server.refuse(200, "<!DOCTYPE html><html><title>Sign in</title></html>", { "content-type": "text/html" });
+    server.state.enrolled.length = 0;
+
+    await startRelayAgent();
+
+    const deadline = Date.now() + 25000;
+    while (!getRelayStatus().fatal && Date.now() < deadline) await Bun.sleep(50);
+
+    const st = getRelayStatus();
+    expect(st.fatal).toContain("an access proxy answered");
+    expect(st.fatal).toContain("HTTP 200");
+    // Access-proxy refusal must never rotate node identity.
+    expect(server.state.enrolled.length).toBe(0);
+
+    stopRelayAgent("test");
+    server.accept();
+  }, 40000);
+
+  it("keeps retrying through a 502 HTML error page on reconnect and recovers automatically", async () => {
+    server.accept();
+    await startRelayAgent();
+    let deadline = Date.now() + 15000;
+    while (!getRelayStatus().connected && Date.now() < deadline) await Bun.sleep(50);
+    expect(getRelayStatus().connected).toBe(true);
+
+    // Simulate a Cloudflare/HAProxy 502 HTML page arriving during a socket drop.
+    server.refuse(502, "<!DOCTYPE html><html><title>502 Bad Gateway</title></html>", { "content-type": "text/html" });
+    server.dropAllConnections();
+
+    deadline = Date.now() + 15000;
+    while (!getRelayStatus().lastError?.includes("502") && !getRelayStatus().fatal && Date.now() < deadline) {
+      await Bun.sleep(50);
+    }
+    await Bun.sleep(300);
+
+    expect(getRelayStatus().fatal).toBe(null);
+    expect(getRelayStatus().running).toBe(true);
+    expect(getRelayStatus().lastError).toContain("502");
+
+    // Once the transient outage clears, the node must reconnect on its own.
+    server.accept();
+    deadline = Date.now() + 15000;
+    while (!getRelayStatus().connected && !getRelayStatus().fatal && Date.now() < deadline) {
+      await Bun.sleep(50);
+    }
+    expect(getRelayStatus().fatal).toBe(null);
+    expect(getRelayStatus().connected).toBe(true);
+
+    stopRelayAgent("test");
+  }, 40000);
+
+  it("does not give up when a mid-run redirect/captive portal answers after the node already connected", async () => {
+    server.accept();
+    await startRelayAgent();
+    let deadline = Date.now() + 15000;
+    while (!getRelayStatus().connected && Date.now() < deadline) await Bun.sleep(50);
+    expect(getRelayStatus().connected).toBe(true);
+
+    // Mid-run captive portal or brief edge misconfiguration after we already proved
+    // this serverUrl is a live relay: must NOT kill the running node.
+    server.refuse(302, "", { location: "https://portal.hotel.example/login" });
+    server.dropAllConnections();
+
+    deadline = Date.now() + 15000;
+    while (!getRelayStatus().lastError?.includes("portal.hotel.example") && !getRelayStatus().fatal && Date.now() < deadline) {
+      await Bun.sleep(50);
+    }
+    await Bun.sleep(300);
+
+    expect(getRelayStatus().fatal).toBe(null);
+    expect(getRelayStatus().running).toBe(true);
+    expect(getRelayStatus().lastError).toContain("portal.hotel.example");
+
+    server.accept();
+    deadline = Date.now() + 15000;
+    while (!getRelayStatus().connected && !getRelayStatus().fatal && Date.now() < deadline) {
+      await Bun.sleep(50);
+    }
+    expect(getRelayStatus().fatal).toBe(null);
+    expect(getRelayStatus().connected).toBe(true);
+
+    stopRelayAgent("test");
   }, 40000);
 
   it("does not stop for a server that is merely unreachable", async () => {
